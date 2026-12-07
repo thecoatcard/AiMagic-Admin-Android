@@ -1,0 +1,11 @@
+/.gradle/
+/.kotlin/
+**/build/
+/local.properties
+/dist/
+/.env*
+*.jks
+*.keystore
+*.p12
+release-password.txt
+/signing.properties
