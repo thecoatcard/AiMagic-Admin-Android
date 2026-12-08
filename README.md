@@ -7,6 +7,7 @@ AiMagic Admin is a native Android app for platform staff. It uses https://aimagi
 - **Support** supports triage, conversations, private notes, attachments, and bulk status changes.
 - **Usage** separates Gateway and legacy reporting. Owners can inspect legacy errors, trends, and CSV exports.
 - **More** includes tools, app releases, appearance, and role-gated operations for provider keys, models, queues, platform settings, announcements, payments, and audit history.
+- **More → Developer API** lets owners pause the beta, set or disable hourly account caps, grant Premium accounts beta access, and review or revoke developer keys.
 
 The app uses the existing email OTP flow. When the backend advertises the dedicated mobile session, the app verifies against that slot. The published backend can still use the existing shared legacy slot until the backend changes are deployed. Gateway request history, legacy jobs, payment settings, and entitlement records retain their server-side scopes. Raw credential provisioning remains in the operator workflow.
 

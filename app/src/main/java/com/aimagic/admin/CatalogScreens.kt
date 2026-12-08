@@ -35,6 +35,7 @@ internal fun morePage() = Page("More", "Account, catalogs and operations") { bod
     if (role == Role.OWNER) {
         label(body, "Owner operations", 20, bold = true, bottom = 10)
         link(body, "Provider keys", "Gateway credentials and legacy pool") { open(keysPage()) }
+        link(body, "Developer API", "Beta access, API keys and hourly account caps") { open(developerApiPage()) }
         link(body, "Models and routing", "Gateway assignments and legacy fallback") { open(modelsPage()) }
         link(body, "Legacy queue", "Job counts, retry and maintenance") { open(queuePage()) }
         link(body, "Platform settings", "Runtime, access, limits, alerts and payment details") { open(settingsPage()) }

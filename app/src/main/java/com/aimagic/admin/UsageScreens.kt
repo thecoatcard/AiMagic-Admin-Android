@@ -1,6 +1,11 @@
 package com.aimagic.admin
 
 import android.widget.LinearLayout
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.time.format.DateTimeParseException
+import java.util.Locale
 import org.json.JSONObject
 
 private val products = listOf("All products", "web", "flow", "interview", "dictation")
@@ -117,7 +122,16 @@ private fun legacyUsagePage(email: String) = Page("Legacy analytics", "Legacy AI
     }
 }
 
-private fun logsPage(initialEmail: String) = Page("Request logs", "Legacy requests") { body ->
+private val requestLogTime = DateTimeFormatter.ofPattern("d MMM uuuu, h:mm:ss a 'IST'", Locale.ENGLISH)
+    .withZone(ZoneId.of("Asia/Kolkata"))
+
+internal fun formatRequestLogTime(value: String): String = try {
+    requestLogTime.format(Instant.parse(value))
+} catch (_: DateTimeParseException) {
+    "Time unavailable"
+}
+
+private fun logsPage(initialEmail: String) = Page("Request logs", "Legacy requests · India Standard Time") { body ->
     val panel = section(body, "Log filters")
     val address = field(panel, "Account email", initialEmail)
     val model = field(panel, "Model ID")
@@ -129,9 +143,14 @@ private fun logsPage(initialEmail: String) = Page("Request logs", "Legacy reques
         load(entries, { api.get("/v1/logs", query) }) { data ->
             val logs = data.items("logs")
             logs.forEach { log ->
-                link(entries, log.string("model", "Request"), "${log.string("user_email")} · ${readable(log.string("status"))}") {
+                val timestamp = formatRequestLogTime(log.string("created_at"))
+                val summary = "${log.string("user_email")} · ${readable(log.string("status"))}"
+                link(entries, log.string("model", "Request"), "$summary\n$timestamp") {
                     open(Page("Request log", log.string("request_id")) { view ->
-                        fields(section(view), log, listOf("user_email", "model", "status", "latency_ms", "retries", "created_at"))
+                        val details = section(view)
+                        label(details, "Request time", 13, palette.muted, true)
+                        label(details, timestamp, 15, palette.ink, bottom = 9)
+                        fields(details, log, listOf("user_email", "model", "status", "latency_ms", "retries"))
                     })
                 }
             }
