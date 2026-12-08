@@ -43,7 +43,9 @@ private fun developerRuntimePage() = Page("Runtime and hourly caps", "Each hourl
                 if (!isEnabled) label(access, "$title is locked by the deployment configuration.", 13, palette.muted)
             }
         }
-        val caps = section(body, "Hourly account limits")
+        val sharedCaps = data.optBoolean("gateway_hourly_limits_shared")
+        val caps = section(body, if (sharedCaps) "Shared hourly account limits" else "Developer API hourly limits")
+        if (sharedCaps) label(caps, "API keys and standard app requests share these caps.", 13, palette.muted)
         label(caps, "Turning a cap off keeps its saved value. Per-key rate limits and concurrency still apply.", 13, palette.muted)
         val capFields = linkedMapOf(
             "developer_api_hourly_requests" to "Requests per hour",
