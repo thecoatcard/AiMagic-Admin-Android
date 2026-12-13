@@ -8,9 +8,61 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import org.json.JSONObject
 
 class ApiTest {
+    @Test
+    fun isolatedStaffSessionReachesOverviewAndSignsOut() {
+        MockWebServer().use { server ->
+            val api = AiMagicApi(server.url("/"))
+            val email = "staff@example.test"
+            server.enqueue(MockResponse().setBody("""{"session_client":"admin-mobile"}"""))
+            server.enqueue(MockResponse().setBody("""{"token":"mobile-token"}"""))
+            server.enqueue(MockResponse().setBody("""{"email":"staff@example.test","role":"admin"}"""))
+            server.enqueue(MockResponse().setBody("""{"pulse":"healthy"}"""))
+            server.enqueue(MockResponse().setBody("""{"totals":{"total_requests":3}}"""))
+            server.enqueue(MockResponse().setResponseCode(204))
+            val slot = api.call("POST", "/auth/login", signedIn = false,
+                body = json("email" to email, "client" to ADMIN_MOBILE_CLIENT)).objectValue().string("session_client")
+            assertEquals(ADMIN_MOBILE_CLIENT, slot)
+            api.token = api.call("POST", "/auth/verify", signedIn = false,
+                body = json("email" to email, "otp" to "123456", "client" to slot)).objectValue().string("token")
+            assertEquals(Role.ADMIN, Role.from(api.get("/auth/me").string("role")))
+            assertEquals("healthy", api.get("/v1/admin/health").string("pulse"))
+            assertEquals(3, api.get("/v1/admin/ai/usage", mapOf("limit" to "1")).obj("totals").getInt("total_requests"))
+            api.call("POST", "/auth/logout")
+            val requests = List(6) { server.takeRequest() }
+            assertEquals(listOf("POST", "POST", "GET", "GET", "GET", "POST"), requests.map { it.method })
+            assertEquals(listOf("/auth/login", "/auth/verify", "/auth/me", "/v1/admin/health",
+                "/v1/admin/ai/usage?limit=1", "/auth/logout"), requests.map { it.path })
+            requests.take(2).forEach {
+                assertNull(it.getHeader("Authorization"))
+                assertEquals(ADMIN_MOBILE_CLIENT, JSONObject(it.body.readUtf8()).getString("client"))
+            }
+            requests.drop(2).forEach { assertEquals("Bearer mobile-token", it.getHeader("Authorization")) }
+        }
+    }
+
+    @Test
+    fun localBackendStaffOverview() {
+        val base = System.getenv("AIMAGIC_LOCAL_TEST_URL").orEmpty()
+        org.junit.Assume.assumeTrue(base.isNotEmpty())
+        require(base.matches(Regex("http://127[.]0[.]0[.]1:[0-9]+")))
+        val api = AiMagicApi(base.toHttpUrl()).apply { token = requireNotNull(System.getenv("AIMAGIC_TEST_TOKEN")) }
+        assertTrue(Role.from(api.get("/auth/me").string("role")) != null)
+        assertTrue(api.get("/v1/admin/health").has("pulse"))
+        assertTrue(api.get("/v1/users/stats").has("total"))
+        assertTrue(api.get("/v1/tickets/stats").has("by_status"))
+        for (filter in gatewayProductFilters) {
+            val product = filter.filterValue()
+            val usage = api.get("/v1/admin/ai/usage", mapOf("limit" to "1", "product" to product))
+            assertTrue(usage.obj("totals").has("total_requests"))
+            if (product.isNotEmpty()) assertTrue(usage.items("by_product").all { it.string("product") == product })
+        }
+        assertTrue(api.get("/v1/admin/ai/keys/health").has("keys"))
+    }
+
     @Test
     fun emailInPathAndSearchQueryAreEncodedSeparately() {
         MockWebServer().use { server ->
@@ -83,6 +135,7 @@ class ApiTest {
 
     @Test
     fun staffGateAndDateWindowMatchTheBackend() {
+        assertEquals(listOf("", "web", "flow", "interview", "dictation", "coatcard"), gatewayProductFilters.map { it.filterValue() })
         assertEquals(Role.ADMIN, Role.from("admin"))
         assertEquals(Role.OWNER, Role.from("owner"))
         assertNull(Role.from("user"))

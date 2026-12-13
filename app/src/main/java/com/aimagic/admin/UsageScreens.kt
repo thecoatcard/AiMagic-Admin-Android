@@ -8,7 +8,7 @@ import java.time.format.DateTimeParseException
 import java.util.Locale
 import org.json.JSONObject
 
-private val products = listOf("All products", "web", "flow", "interview", "dictation")
+internal val gatewayProductFilters = listOf("All products", "web", "flow", "interview", "dictation", "coatcard")
 
 internal fun usagePage(initialEmail: String = ""): Page {
     var range = "7 days"
@@ -16,7 +16,7 @@ internal fun usagePage(initialEmail: String = ""): Page {
     var activeEmail = initialEmail
     return Page("Usage", "Gateway activity by product and account") { body ->
         val filters = filters(body, "Filter Gateway usage")
-        val product = choice(filters, "Product", products, activeProduct)
+        val product = choice(filters, "Product", gatewayProductFilters, activeProduct)
         val email = field(filters, "Account email", activeEmail)
         val results = column()
         fun show() {
