@@ -61,7 +61,9 @@ internal class AppUpdates private constructor(
     fun checkAutomatically() {
         val now = System.currentTimeMillis()
         if (state.phase == UpdatePhase.READY || state.busy) return
-        if (now - state.checkedAt < CHECK_INTERVAL || now - automaticCheckAt < RETRY_INTERVAL) return
+        val hasCachedApk = automaticCheckAt == 0L &&
+            context.cacheDir.resolve("updates").listFiles()?.any { it.isFile && it.name.endsWith(".apk") } == true
+        if ((!hasCachedApk && now - state.checkedAt < CHECK_INTERVAL) || now - automaticCheckAt < RETRY_INTERVAL) return
         automaticCheckAt = now
         check()
     }
@@ -74,12 +76,23 @@ internal class AppUpdates private constructor(
         val checkedAt = state.checkedAt
         publish(state.copy(phase = UpdatePhase.CHECKING, error = null))
         worker.execute {
-            val result = runCatching { github.latest(current) }
+            val result = runCatching {
+                val release = github.latest(current)
+                val readyFile = release?.let { expected ->
+                    val file = File(context.cacheDir, "updates/${expected.apkName}")
+                    runCatching verify@{
+                        if (!matchesReleaseBytes(file, expected)) return@verify null
+                        validateApk(file, expected.version)
+                        file
+                    }.getOrNull()
+                }
+                release to readyFile
+            }
             main.post {
-                result.fold({ release ->
+                result.fold({ (release, readyFile) ->
                     val finished = System.currentTimeMillis()
                     preferences.edit().putLong("checked_at", finished).apply()
-                    val readyFile = state.file?.takeIf { state.release == release && it.isFile }
+
                     val phase = when {
                         release == null -> UpdatePhase.CURRENT
                         readyFile != null -> UpdatePhase.READY

@@ -95,4 +95,20 @@ class GitHubReleasesTest {
             "assets" to JSONArray().put(json("name" to name, "state" to "uploaded", "size" to size,
                 "digest" to "sha256:${digest}", "browser_download_url" to "${RELEASES_WEB}/download/${tag}/${name}")))
     }
+    @Test
+    fun cacheReuseRequiresTheExpectedSizeAndDigest() {
+        val file = Files.createTempFile("synthetic-installer-cache", ".bin").toFile()
+        try {
+            val bytes = byteArrayOf(1, 2, 3)
+            file.writeBytes(bytes)
+            val hash = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+            val release = AppRelease(AppVersion(1, 3, 1), "fixture", "", hash, 3L, "", "")
+            assertTrue(matchesReleaseBytes(file, release))
+            assertFalse(matchesReleaseBytes(file, release.copy(size = 4L)))
+            file.writeBytes(byteArrayOf(1, 2, 4))
+            assertFalse(matchesReleaseBytes(file, release))
+        } finally {
+            file.delete()
+        }
+    }
 }

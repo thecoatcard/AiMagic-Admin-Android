@@ -42,6 +42,13 @@ internal fun MainActivity.empty(panel: LinearLayout, message: String = "No resul
 }
 
 internal fun MainActivity.pager(panel: LinearLayout, offset: Int, count: Int, total: Int, visit: (Int) -> Unit) {
+    if (count <= 0) {
+        if (offset > 0) {
+            label(panel, "No results on this page.", 13, palette.muted, bottom = 5)
+            action(panel, "Previous page") { visit((offset - PAGE_SIZE).coerceAtLeast(0)) }
+        }
+        return
+    }
     if (total <= 0) return
     label(panel, "${offset + 1}–${offset + count} of ${total}", 13, palette.muted, bottom = 5)
     if (offset > 0) action(panel, "Previous page") { visit((offset - PAGE_SIZE).coerceAtLeast(0)) }
@@ -50,7 +57,7 @@ internal fun MainActivity.pager(panel: LinearLayout, offset: Int, count: Int, to
 
 internal const val PAGE_SIZE = 20
 
-internal fun overviewPage() = Page("System Command", "Live platform overview, gateway traffic, key health, and queue latency.") { body ->
+internal fun overviewPage() = Page("System Command", "Platform snapshot: gateway traffic, key health, and queue latency.") { body ->
     val kpis = column().also { body.addView(it) }
     load(kpis, { api.get("/v1/users/stats") }) { data ->
         val statuses = data.obj("by_status")
@@ -60,7 +67,7 @@ internal fun overviewPage() = Page("System Command", "Live platform overview, ga
         val metrics = listOf(
             DashboardMetric("Total Users", data.opt("total"), "${statuses.optInt("active")} active · ${statuses.optInt("blocked")} blocked", SpatialIcon.USERS, palette.info),
             DashboardMetric("Premium Users", data.obj("by_plan").opt("premium"), if (total > 0) "${premium * 100 / total}% of users" else "", SpatialIcon.SHIELD, palette.warning),
-            DashboardMetric("Total API Calls", data.opt("total_api_calls"), "Lifetime usage counter", SpatialIcon.ACTIVITY, palette.success),
+            DashboardMetric("Legacy requests", data.opt("total_api_calls"), "Current accounts only", SpatialIcon.ACTIVITY, palette.success),
             DashboardMetric("Total Referrals", data.opt("total_referrals"), "", SpatialIcon.HEART, palette.danger)
         )
         val columns = if (resources.configuration.fontScale > 1.2f) 1 else 2
@@ -101,7 +108,10 @@ internal fun overviewPage() = Page("System Command", "Live platform overview, ga
     val counts = column().also { usage.addView(it) }
     load(counts, { api.get("/v1/admin/ai/usage", mapOf("limit" to "1")) }) { data ->
         val totals = data.obj("totals")
-        stats(counts, "Requests" to totals.opt("total_requests"), "Succeeded" to totals.opt("succeeded"), "Failed" to totals.opt("failed"), "Unresolved" to totals.opt("unresolved"))
+        val hasAttemptTotals = !totals.isNull("total_attempts")
+        stats(counts, (if (hasAttemptTotals) "Logical requests" else "Attempts") to totals.opt("total_requests"), "Succeeded" to totals.opt("succeeded"), "Failed" to totals.opt("failed"), "Unresolved" to totals.opt("unresolved"))
+        (totals.opt("cancelled") as? Number)?.let { stats(counts, "Cancelled" to it) }
+        if (hasAttemptTotals) stats(counts, "Attempt events" to totals.opt("total_attempts"))
         action(counts, "View usage") { selectTab(3) }
     }
     val keys = section(body, "Gateway key health")

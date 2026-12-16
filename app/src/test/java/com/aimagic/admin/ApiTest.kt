@@ -21,7 +21,7 @@ class ApiTest {
             server.enqueue(MockResponse().setBody("""{"token":"mobile-token"}"""))
             server.enqueue(MockResponse().setBody("""{"email":"staff@example.test","role":"admin"}"""))
             server.enqueue(MockResponse().setBody("""{"pulse":"healthy"}"""))
-            server.enqueue(MockResponse().setBody("""{"totals":{"total_requests":3}}"""))
+            server.enqueue(MockResponse().setBody("""{"totals":{"total_requests":3},"by_product":[],"by_user":[],"recent_events":[]}"""))
             server.enqueue(MockResponse().setResponseCode(204))
             val slot = api.call("POST", "/auth/login", signedIn = false,
                 body = json("email" to email, "client" to ADMIN_MOBILE_CLIENT)).objectValue().string("session_client")
@@ -55,7 +55,7 @@ class ApiTest {
         assertTrue(api.get("/v1/users/stats").has("total"))
         assertTrue(api.get("/v1/tickets/stats").has("by_status"))
         for (filter in gatewayProductFilters) {
-            val product = filter.filterValue()
+            val product = filter.gatewayProductParam()
             val usage = api.get("/v1/admin/ai/usage", mapOf("limit" to "1", "product" to product))
             assertTrue(usage.obj("totals").has("total_requests"))
             if (product.isNotEmpty()) assertTrue(usage.items("by_product").all { it.string("product") == product })
@@ -135,7 +135,7 @@ class ApiTest {
 
     @Test
     fun staffGateAndDateWindowMatchTheBackend() {
-        assertEquals(listOf("", "web", "flow", "interview", "dictation", "coatcard"), gatewayProductFilters.map { it.filterValue() })
+        assertEquals(listOf("", "web", "flow", "interview", "dictation", "coatcard", "api"), gatewayProductFilters.map { it.gatewayProductParam() })
         assertEquals(Role.ADMIN, Role.from("admin"))
         assertEquals(Role.OWNER, Role.from("owner"))
         assertNull(Role.from("user"))
@@ -143,5 +143,80 @@ class ApiTest {
         val range = gatewayWindow(7, Instant.parse("2026-12-07T10:00:00.123456Z"))
         assertEquals("2026-11-30T10:00:00.123Z", range["from"])
         assertEquals("2026-12-07T10:00:00.123Z", range["to"])
+    }
+    @Test
+    fun auditDatesUseLocalCalendarDaysAndInclusiveUtcBounds() {
+        val utc = java.time.ZoneId.of("UTC")
+        assertEquals(mapOf("from" to "", "to" to ""), auditLocalDayBounds("", "", utc))
+        assertEquals("2026-12-16T23:59:59.999Z", auditLocalDayBounds("", "2026-12-16", utc)["to"])
+        val india = java.time.ZoneId.of("Asia/Kolkata")
+        assertEquals("2026-12-15T18:30:00Z", auditLocalDayBounds("2026-12-16", "", india)["from"])
+        val newYork = java.time.ZoneId.of("America/New_York")
+        assertEquals(mapOf("from" to "2026-03-08T05:00:00Z", "to" to "2026-03-09T03:59:59.999Z"),
+            auditLocalDayBounds("2026-03-08", "2026-03-08", newYork))
+        assertEquals(mapOf("from" to "2026-11-01T04:00:00Z", "to" to "2026-11-02T04:59:59.999Z"),
+            auditLocalDayBounds("2026-11-01", "2026-11-01", newYork))
+    }
+    @Test
+    fun auditShowsOnlySafeDeveloperRevocationMetadata() {
+        val safe = listOf("key_id", "prefix")
+        assertEquals(safe, developerRevocationAuditFields("developer_key.revoke"))
+        assertEquals(safe, developerRevocationAuditFields("developer_key.admin_revoke"))
+        assertTrue(developerRevocationAuditFields("developer_key.rotate").isEmpty())
+        assertTrue(developerRevocationAuditFields("developer_key.admin_revoke_extra").isEmpty())
+    }
+    @Test
+    fun readShapeDistinguishesEmptyFromMalformedWithoutRequiringOptionalMetadata() {
+        MockWebServer().use { server ->
+            server.start()
+            val api = AiMagicApi(server.url("/"))
+            fun reply(body: String) = server.enqueue(MockResponse().setBody(body))
+            reply("""{"totals":{"total_requests":0},"by_product":[],"by_user":[],"recent_events":[]}""")
+            assertEquals(0, api.get("/v1/admin/ai/usage").obj("totals").getInt("total_requests"))
+            reply("""{"overall":null,"by_model":[]}""")
+            assertTrue(api.get("/v1/usage").isNull("overall"))
+            reply("""{"total":0,"logs":[]}""")
+            assertEquals(0, api.get("/v1/admin/audit-log").getInt("total"))
+            reply("""{"total":0,"logs":{}}""")
+            assertFailsWith<IllegalArgumentException> { api.get("/v1/logs") }
+            reply("""{"by_status":[],"by_priority":{}}""")
+            assertFailsWith<IllegalArgumentException> { api.get("/v1/tickets/stats") }
+        }
+    }
+    @Test
+    fun replyConfirmationClearsOnlyTheDraftThatWasSent() {
+        val firstTicket = TicketReplyDraft().apply { message = "first draft" }
+        val secondTicket = TicketReplyDraft().apply { message = "separate draft" }
+        assertTrue(!firstTicket.clearIfMatches("older draft", null))
+        assertEquals("first draft", firstTicket.message)
+        assertTrue(firstTicket.clearIfMatches("first draft", null))
+        assertEquals("", firstTicket.message)
+        assertEquals("separate draft", secondTicket.message)
+    }
+    @Test
+    fun privateNoteDraftPinsItsBaselineUntilExplicitConflictReview() {
+        val draft = StaffNoteDraft()
+        val oldServer = JSONObject("""{"admin_notes":"unversioned"}""")
+        assertNull(StaffNoteSnapshot.read(oldServer))
+        assertNull(draft.submission())
+        val first = StaffNoteSnapshot.read(JSONObject("""{"admin_notes":"before","admin_notes_version":null}"""))
+        draft.observe(first)
+        draft.text = "my draft"
+        val latest = StaffNoteSnapshot("other staff edit", "v2")
+        draft.observe(latest)
+        assertTrue(draft.submission()!!.has("expected_admin_notes_version"))
+        assertTrue(draft.submission()!!.isNull("expected_admin_notes_version"))
+        draft.markConflict()
+        draft.observe(latest)
+        assertNull(draft.submission())
+        assertEquals("my draft", draft.text)
+        draft.acceptReviewed(latest)
+        assertEquals("v2", draft.submission()!!.getString("expected_admin_notes_version"))
+        draft.confirmSaved(StaffNoteSnapshot("my draft", "v3"), "my draft")
+        assertNull(draft.submission())
+        draft.text = "unsaved"
+        draft.observe(null)
+        assertNull(draft.submission())
+        assertEquals("unsaved", draft.text)
     }
 }

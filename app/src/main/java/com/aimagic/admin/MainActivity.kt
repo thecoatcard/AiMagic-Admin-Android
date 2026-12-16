@@ -43,10 +43,11 @@ class MainActivity : Activity() {
     private var currentScroll: ScrollView? = null
     private val refreshReads = mutableMapOf<LinearLayout, () -> Unit>()
     private val liveReads = mutableMapOf<LinearLayout, () -> Unit>()
+    private val readIdentities = mutableMapOf<LinearLayout, Any>()
     private val readStates = mutableMapOf<LinearLayout, String>()
     private var syncLabel: TextView? = null
-    private val snapshots = object : LinkedHashMap<String, JSONObject>(48, .75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, JSONObject>?) = size > 48
+    private val snapshots = object : LinkedHashMap<Any, JSONObject>(48, .75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Any, JSONObject>?) = size > 48
     }
     private val syncHandler = android.os.Handler(android.os.Looper.getMainLooper())
     private var lastSync = 0L
@@ -58,6 +59,10 @@ class MainActivity : Activity() {
     }
     private val settings by lazy { getSharedPreferences("ui_settings", MODE_PRIVATE) }
     private var theme by lazyTheme()
+    private val ticketNoteDrafts = mutableMapOf<String, StaffNoteDraft>()
+    internal fun ticketNoteDraft(id: String) = ticketNoteDrafts.getOrPut(id) { StaffNoteDraft() }
+    private val ticketDrafts = mutableMapOf<String, TicketReplyDraft>()
+    internal fun ticketReplyDraft(id: String) = ticketDrafts.getOrPut(id) { TicketReplyDraft() }
     private var pendingPicker: ((android.net.Uri) -> Unit)? = null
     internal var activeDialog: AlertDialog? = null
         private set
@@ -167,6 +172,7 @@ class MainActivity : Activity() {
         refreshReads.clear()
         liveReads.clear()
         readStates.clear()
+        readIdentities.clear()
         syncLabel = null
         current = page
         val systemDark = resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
@@ -368,8 +374,12 @@ class MainActivity : Activity() {
 
     internal fun signOut(panel: LinearLayout) {
         confirm("Sign out?", "You will need a new email code to use this app again.", "Sign out") {
-            perform(panel, "Signing out…", mutation = false, task = { api.call("POST", "/auth/logout") }) {
-                clearSession("")
+            val priorToken = api.token
+            clearSession("Signed out on this device. Server sign-out could not be confirmed.")
+            if (priorToken != null) executor.execute {
+                runCatching {
+                    AiMagicApi().apply { token = priorToken }.call("POST", "/auth/logout")
+                }
             }
         }
     }
@@ -392,6 +402,9 @@ class MainActivity : Activity() {
         account = ""
         stacks.forEach { it.clear() }
         snapshots.clear()
+        ticketDrafts.clear()
+        ticketNoteDrafts.clear()
+        pendingPicker = null
         signIn(notice = message)
     }
 
@@ -399,7 +412,11 @@ class MainActivity : Activity() {
         watch(container, task, show)
     }
 
-    internal fun live(container: LinearLayout, key: String, task: () -> JSONObject,
+    internal fun <T> loadScoped(container: LinearLayout, identity: Any, task: () -> T, show: (T) -> Unit) {
+        watch(container, task, show, identity = identity)
+    }
+
+    internal fun live(container: LinearLayout, key: Any, task: () -> JSONObject,
         onAccessLost: () -> Unit = {}, ignoreChangesTo: Set<String> = emptySet(),
         onData: (JSONObject) -> Unit = {}, show: (JSONObject) -> Unit) {
         watch(container, task, show, snapshots[key], true, { snapshots[key] = it }, {
@@ -409,14 +426,17 @@ class MainActivity : Activity() {
             if (ignoreChangesTo.isEmpty()) value.toString()
             else value.keys().asSequence().filter { it !in ignoreChangesTo }.sorted().map { it to value.opt(it).toString() }
                 .toList().toString()
-        }, onData)
+        }, onData, identity = key)
     }
 
     private fun <T> watch(
         container: LinearLayout, task: () -> T, show: (T) -> Unit,
         cached: T? = null, live: Boolean = false, remember: (T) -> Unit = {}, forget: () -> Unit = {},
-        digest: (T) -> String = { it.toString() }, onData: (T) -> Unit = {}
+        digest: (T) -> String = { it.toString() }, onData: (T) -> Unit = {}, identity: Any? = null
     ) {
+        if (identity != null && readIdentities.put(container, identity) != identity) {
+            container.removeAllViews()
+        }
         val active = Any()
         container.setTag(R.id.active_load, active)
         val check = serial

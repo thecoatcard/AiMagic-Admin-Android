@@ -11,8 +11,8 @@ android {
         applicationId = "com.aimagic.admin"
         minSdk = 26
         targetSdk = 35
-        versionCode = providers.gradleProperty("appVersionCode").map(String::toInt).orElse(9).get()
-        versionName = providers.gradleProperty("appVersionName").orElse("1.3.4").get()
+        versionCode = providers.gradleProperty("appVersionCode").map(String::toInt).orElse(10).get()
+        versionName = providers.gradleProperty("appVersionName").orElse("1.3.5").get()
         testInstrumentationRunner = "com.aimagic.admin.AdminFlowRunner"
     }
 

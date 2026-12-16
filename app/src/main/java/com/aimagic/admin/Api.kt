@@ -80,10 +80,35 @@ internal class AiMagicApi(
     }
 
     fun get(path: String, query: Map<String, String> = emptyMap()): JSONObject =
-        call("GET", path, query).objectValue()
+        call("GET", path, query).objectValue().also { validateReadShape(path, it) }
 
     companion object {
         private val JSON = "application/json; charset=utf-8".toMediaType()
+    }
+}
+
+private fun validateReadShape(path: String, value: JSONObject) {
+    fun objects(vararg names: String) = names.forEach { require(value.opt(it) is JSONObject) }
+    fun rows(vararg names: String) = names.forEach { name ->
+        val rows = value.optJSONArray(name) ?: throw IllegalArgumentException("Invalid response rows")
+        require((0 until rows.length()).all { rows.opt(it) is JSONObject })
+    }
+    fun count(name: String) { require(value.opt(name) is Number) }
+
+    when (path) {
+        "/v1/admin/ai/usage" -> {
+            objects("totals")
+            rows("by_product", "by_user", "recent_events")
+        }
+        "/v1/usage" -> { require(value.has("overall") && (value.isNull("overall") || value.opt("overall") is JSONObject)); rows("by_model") }
+        "/v1/users/stats" -> { count("total"); objects("by_status", "by_plan") }
+        "/v1/tickets/stats" -> objects("by_status", "by_priority")
+        "/v1/tickets" -> { count("total"); rows("tickets") }
+        "/v1/logs", "/v1/admin/audit-log" -> { count("total"); rows("logs") }
+        "/v1/errors" -> { count("total"); rows("errors") }
+        "/v1/analytics/users" -> rows("users")
+        "/v1/analytics/time-series" -> rows("buckets")
+        "/v1/analytics/errors/summary" -> objects("by_type")
     }
 }
 

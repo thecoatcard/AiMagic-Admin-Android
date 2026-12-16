@@ -122,20 +122,95 @@ private fun bulkTicketsPage(ids: List<String>) = Page("Bulk ticket update", "${i
     }
 }
 
+internal class TicketReplyDraft {
+    var message: String = ""
+    var image: UploadFile? = null
+
+    fun clearIfMatches(sentMessage: String, sentImage: UploadFile?): Boolean {
+        if (message != sentMessage || image !== sentImage) return false
+        message = ""
+        image = null
+        return true
+    }
+}
+
+internal data class StaffNoteSnapshot(val text: String, val version: String?) {
+    companion object {
+        fun read(ticket: JSONObject): StaffNoteSnapshot? {
+            if (!ticket.has("admin_notes_version")) return null
+            val version = ticket.opt("admin_notes_version")
+            if (version != JSONObject.NULL && (version !is String || version.isBlank())) return null
+            return StaffNoteSnapshot(ticket.string("admin_notes"), version as? String)
+        }
+    }
+}
+
+internal class StaffNoteDraft {
+    var text = ""
+    var baseline: StaffNoteSnapshot? = null
+        private set
+    var protectedEditing = false
+        private set
+    var conflict = false
+        private set
+    val isDirty get() = baseline?.text != text
+
+    fun observe(snapshot: StaffNoteSnapshot?, readOnlyText: String? = null) {
+        protectedEditing = snapshot != null
+        if (snapshot != null && !conflict && (baseline == null || !isDirty)) {
+            baseline = snapshot
+            text = snapshot.text
+        } else if (snapshot == null && readOnlyText != null && !conflict && (baseline == null || !isDirty)) {
+            text = readOnlyText
+        }
+    }
+
+    fun markConflict() { conflict = true }
+
+    fun acceptReviewed(snapshot: StaffNoteSnapshot) {
+        baseline = snapshot
+        protectedEditing = true
+        conflict = false
+    }
+
+    fun confirmSaved(snapshot: StaffNoteSnapshot, submitted: String) {
+        acceptReviewed(snapshot)
+        if (text == submitted) text = snapshot.text
+    }
+
+    fun submission(): JSONObject? {
+        val original = baseline ?: return null
+        if (!protectedEditing || conflict || !isDirty) return null
+        return json("admin_notes" to text, "expected_admin_notes_version" to original.version)
+    }
+}
+
 private fun ticketPage(id: String) = Page("Ticket", "Support conversation") { body ->
     val path = "/v1/tickets/${segment(id)}"
     val conversation = column().also { body.addView(it) }
     val actions = column().also { body.addView(it) }
     var noteInput: android.widget.EditText? = null
-    var savedNote = ""
+    var noteStatus: android.widget.TextView? = null
+    val noteDraft = ticketNoteDraft(id)
+    fun renderNoteState() {
+        noteInput?.let { input ->
+            if (input.text.toString() != noteDraft.text) input.setText(noteDraft.text)
+            input.isEnabled = noteDraft.protectedEditing
+        }
+        noteStatus?.text = when {
+            !noteDraft.protectedEditing -> "Protected note editing is unavailable on this server."
+            noteDraft.conflict -> "Another staff member changed this note. Review the latest note before saving."
+            else -> ""
+        }
+    }
     live(conversation, "ticket:$id", { api.get(path) }, onAccessLost = {
         actions.removeAllViews()
         noteInput = null
-        savedNote = ""
-    }, ignoreChangesTo = setOf("admin_notes", "updated_at"), onData = { ticket ->
-        val serverNote = ticket.string("admin_notes")
-        noteInput?.let { note -> if (note.value() == savedNote && note.value() != serverNote) note.setText(serverNote) }
-        savedNote = serverNote
+        noteStatus = null
+        noteDraft.observe(null)
+    }, ignoreChangesTo = setOf("admin_notes", "admin_notes_version", "updated_at"), onData = { ticket ->
+        noteDraft.observe(StaffNoteSnapshot.read(ticket), ticket.string("admin_notes"))
+        renderNoteState()
     }) { ticket ->
         val summary = section(conversation, ticket.string("subject", "Support ticket"), featured = true)
         label(summary, ticket.string("user_email"), 14, palette.muted)
@@ -161,42 +236,86 @@ private fun ticketPage(id: String) = Page("Ticket", "Support conversation") { bo
             }
         }
         if (noteInput != null) return@live
-        val serverNote = ticket.string("admin_notes")
         val editor = section(actions, "Reply to user")
-        val reply = field(editor, "Message", multiline = true)
-        var image: UploadFile? = null
-        val name = label(editor, "No attachment", 13, palette.muted)
+        val draft = ticketReplyDraft(id)
+        val reply = field(editor, "Message", draft.message, multiline = true)
+        reply.addTextChangedListener(object : android.text.TextWatcher {
+            override fun beforeTextChanged(text: CharSequence?, start: Int, count: Int, after: Int) = Unit
+            override fun onTextChanged(text: CharSequence?, start: Int, before: Int, count: Int) = Unit
+            override fun afterTextChanged(text: android.text.Editable?) {
+                draft.message = text?.toString().orEmpty()
+            }
+        })
+        val name = label(editor, draft.image?.name ?: "No attachment", 13, palette.muted)
         action(editor, "Choose image") {
             pick("image/*") { uri ->
                 val file = selectedFile(uri, IMAGE_TYPES, 12L * 1024 * 1024)
-                if (file != null) { image = file; name.text = file.name }
+                if (file != null) { draft.image = file; name.text = file.name }
             }
         }
         action(editor, "Send reply", primary = true) {
-            val message = reply.value()
-            val file = image
+            val submitted = draft.message
+            val message = submitted.trim()
+            val file = draft.image
             if (message.isBlank() && file == null) { reply.error = "Enter a message or attach an image"; return@action }
             val upload = file?.let { multipart("screenshot", it, mapOf("text" to message)) }
             update(editor, "POST", "${path}/messages", body = if (upload == null) json("text" to message) else null, upload = upload) {
-                reply.text.clear()
-                image = null
-                name.text = "No attachment"
+                if (draft.clearIfMatches(submitted, file)) {
+                    reply.text.clear()
+                    name.text = "No attachment"
+                }
                 toast("Reply sent")
                 refreshSection(conversation)
             }
         }
         val notes = section(actions, "Private staff notes")
-        val note = field(notes, "Notes visible to administrators and owners", serverNote, multiline = true)
+        val note = field(notes, "Notes visible to administrators and owners", noteDraft.text, multiline = true)
         noteInput = note
-        savedNote = serverNote
+        noteStatus = label(notes, "", 13, palette.muted)
+        note.addTextChangedListener(object : android.text.TextWatcher {
+            override fun beforeTextChanged(text: CharSequence?, start: Int, count: Int, after: Int) = Unit
+            override fun onTextChanged(text: CharSequence?, start: Int, before: Int, count: Int) = Unit
+            override fun afterTextChanged(text: android.text.Editable?) {
+                noteDraft.text = text?.toString().orEmpty()
+            }
+        })
         action(notes, "Save private notes") {
-            if (note.text.length > 2000) note.error = "Use at most 2,000 characters"
-            else {
-                val submitted = note.value()
-                update(notes, "PATCH", path, json("admin_notes" to submitted)) { response ->
-                    savedNote = response.objectValue().string("admin_notes", submitted)
+            if (note.text.length > 2000) { note.error = "Use at most 2,000 characters"; return@action }
+            val change = noteDraft.submission() ?: run {
+                toast(if (noteDraft.conflict) "Review the latest note first." else if (!noteDraft.protectedEditing)
+                    "Protected note editing is unavailable." else "No changes to save.")
+                return@action
+            }
+            val submitted = noteDraft.text
+            perform(notes, task = {
+                try {
+                    StaffNoteSnapshot.read(api.call("PATCH", path, body = change).objectValue())
+                        ?: error("Protected note update response missing version")
+                } catch (error: ApiFailure) {
+                    if (error.status == 409 && error.code == "TICKET_NOTE_CONFLICT") null else throw error
+                }
+            }) { saved ->
+                if (saved == null) noteDraft.markConflict()
+                else {
+                    noteDraft.confirmSaved(saved, submitted)
                     toast("Notes saved")
                     refreshSection(conversation)
+                }
+                renderNoteState()
+            }
+        }
+        action(notes, "Review latest note") {
+            perform(notes, "Loading latest note.", mutation = false, task = {
+                StaffNoteSnapshot.read(api.get(path))
+            }) { latest ->
+                if (latest == null) {
+                    noteDraft.observe(null)
+                    renderNoteState()
+                    return@perform
+                }
+                confirm("Review latest staff note", latest.text.ifBlank { "The latest note is empty." }, "Keep my draft") {
+                    noteDraft.acceptReviewed(latest)
+                    renderNoteState()
                 }
             }
         }

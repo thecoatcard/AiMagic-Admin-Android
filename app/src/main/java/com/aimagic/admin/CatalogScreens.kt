@@ -249,20 +249,33 @@ private fun composeAnnouncementPage() = Page("New announcement", "Review the mes
     }
 }
 
+internal fun auditLocalDayBounds(
+    from: String, to: String, zone: java.time.ZoneId = java.time.ZoneId.systemDefault(),
+): Map<String, String> = mapOf(
+    "from" to from.takeIf(String::isNotBlank)
+        ?.let { java.time.LocalDate.parse(it).atStartOfDay(zone).toInstant().toString() }.orEmpty(),
+    "to" to to.takeIf(String::isNotBlank)
+        ?.let { java.time.LocalDate.parse(it).plusDays(1).atStartOfDay(zone).toInstant().minusMillis(1).toString() }.orEmpty(),
+)
+
+internal fun developerRevocationAuditFields(action: String): List<String> =
+    when (action) {
+        "developer_key.revoke", "developer_key.admin_revoke" -> listOf("key_id", "prefix")
+        else -> emptyList()
+    }
+
 private fun auditPage() = Page("Audit log", "Recorded administrative events") { body ->
     val filters = section(body, "Audit filters")
     val actor = field(filters, "Actor email")
     val target = field(filters, "Target email")
     val event = field(filters, "Action key")
-    val from = field(filters, "From date (YYYY-MM-DD)")
-    val to = field(filters, "Through date (YYYY-MM-DD)")
+    val from = field(filters, "From local date (YYYY-MM-DD)")
+    val to = field(filters, "Through local date (YYYY-MM-DD)")
     val entries = column()
-    fun show(offset: Int) {
-        if (!validateDates(from, to)) return
-        val args = mapOf("actor_email" to actor.value(), "target_email" to target.value(), "action" to event.value(),
-            "from" to from.value().takeIf(String::isNotBlank)?.plus("T00:00:00.000Z").orEmpty(),
-            "to" to to.value().takeIf(String::isNotBlank)?.plus("T23:59:59.999Z").orEmpty(),
-            "limit" to PAGE_SIZE.toString(), "skip" to offset.toString())
+    fun readFilters() = mapOf("actor_email" to actor.value(), "target_email" to target.value(), "action" to event.value(),
+ "limit" to PAGE_SIZE.toString()) + auditLocalDayBounds(from.value(), to.value())
+    fun show(offset: Int, applied: Map<String, String>) {
+        val args = applied + ("skip" to offset.toString())
         load(entries, { api.get("/v1/admin/audit-log", args) }) { result ->
             val rows = result.items("logs")
             if (rows.isEmpty()) empty(entries)
@@ -273,13 +286,16 @@ private fun auditPage() = Page("Audit log", "Recorded administrative events") { 
                         fields(panel, entry, listOf("actor_email", "target_email"))
                         fields(panel, entry.obj("meta"), listOf("plan", "old_plan", "new_plan", "duration", "role", "status",
                             "count", "product", "platform", "toolId", "model", "daily_requests"))
+                        fields(panel, entry.obj("meta"), developerRevocationAuditFields(entry.string("action")))
                     })
                 }
             }
-            pager(entries, offset, rows.size, result.optInt("total"), ::show)
+            pager(entries, offset, rows.size, result.optInt("total")) { next -> show(next, applied) }
         }
     }
-    action(filters, "Apply filters", primary = true) { show(0) }
+    action(filters, "Apply filters", primary = true) {
+        if (validateDates(from, to)) show(0, readFilters())
+    }
     body.addView(entries)
-    show(0)
+    show(0, readFilters())
 }

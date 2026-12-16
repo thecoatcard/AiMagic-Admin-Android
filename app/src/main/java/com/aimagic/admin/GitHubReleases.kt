@@ -60,6 +60,24 @@ internal fun releaseUpdate(metadata: JSONObject, installed: AppVersion): AppRele
         metadata.string("published_at"), metadata.string("body").trim().take(12_000))
 }
 
+internal fun matchesReleaseBytes(candidate: File, expected: AppRelease): Boolean {
+    if (!candidate.isFile || candidate.length() != expected.size) return false
+    val digest = MessageDigest.getInstance("SHA-256")
+    var read = 0L
+    val buffer = ByteArray(32 * 1024)
+    candidate.inputStream().use { input ->
+        while (true) {
+            val length = input.read(buffer)
+            if (length < 0) break
+            read += length
+            if (read > expected.size) return false
+            digest.update(buffer, 0, length)
+        }
+    }
+    val sha256 = digest.digest().joinToString("") { "%02x".format(it) }
+    return read == expected.size && sha256 == expected.sha256
+}
+
 internal class GitHubReleases(
     private val client: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
